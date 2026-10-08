@@ -1,0 +1,10 @@
+# Hostinger cron entry for Laravel scheduled tasks
+# Add this line to the Hostinger Cron Jobs setup.
+# Replace /home/usuario/path/to/CrmNetcamara with the actual path to your project.
+
+* * * * * cd /home/usuario/path/to/CrmNetcamara && php artisan schedule:run >> /dev/null 2>&1
+
+# Notes:
+# - Este cron ejecuta el scheduler cada minuto y Laravel decide si corre tareas programadas.
+# - Asegurate de tener configurado RESEND_FROM_EMAIL en el archivo .env antes de usar el comando.
+# - Si preferis, podés usar la ruta absoluta de php que provee Hostinger, por ejemplo /usr/bin/php.
