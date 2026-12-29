@@ -44,9 +44,8 @@ class DashboardController extends Controller
             // hidden entirely - not just left unfiltered - once you browse away from the current
             // year (see $isCurrentYear below).
             $currentYear = (int) now()->year;
-            // Clamp to the current year - there's never real data for a future year, so the picker
-            // (built below from actual quote/installment/contact dates) never offers one either.
-            $selectedYear = min((int) $request->integer('year', $currentYear), $currentYear);
+            // Future years are allowed: sales can be loaded with a date in the coming year.
+            $selectedYear = (int) $request->integer('year', $currentYear);
             $isCurrentYear = $selectedYear === $currentYear;
 
             // A quote's "year" is its sent_at year, falling back to created_at for quotes that
@@ -57,6 +56,14 @@ class DashboardController extends Controller
                         ->orWhere(fn ($fallback) => $fallback->whereNull($sentAtCol)->whereYear($createdAtCol, $selectedYear));
                 });
             };
+
+            // A rental contract is sent once but collected over several years, so it also belongs
+            // to every year in which one of its cuotas was collected.
+            $paidInYear = fn ($query) => $query->whereNotNull('paid_at')->whereYear('due_date', $selectedYear);
+            $quoteOrRentalYearScope = fn ($query) => $query->where(fn ($outer) => $quoteYearScope($outer)
+                ->orWhere(fn ($rental) => $rental->where('is_rental', true)
+                    ->where('status', 'approved')
+                    ->whereHas('installments', $paidInYear)));
 
             // For rentals, `amount` is the value of a single cuota, not the total contract value -
             // pipeline/status totals need amount * rental_installments to reflect the real total.
@@ -75,9 +82,11 @@ class DashboardController extends Controller
             $closedAmount = $closedSalesAmount + $closedRentalAmount;
             $quoteCount = $quoteYearScope($quoteScope(Quote::query()))->count();
             $sentCount = $quoteYearScope($quoteScope(Quote::query()))->where('status', '!=', 'draft')->count();
-            $wonCount = $quoteYearScope($quoteScope(Quote::query()))->where('status', 'approved')->count();
+            // Close rate compares quotes sent in the year against how many of those were won.
+            $wonFromSentCount = $quoteYearScope($quoteScope(Quote::query()))->where('status', 'approved')->count();
             $wonSalesCount = $quoteYearScope($quoteScope(Quote::query()))->where('status', 'approved')->where('is_rental', false)->count();
-            $wonRentalCount = $quoteYearScope($quoteScope(Quote::query()))->where('status', 'approved')->where('is_rental', true)->count();
+            $wonRentalCount = $quoteOrRentalYearScope($quoteScope(Quote::query()))->where('status', 'approved')->where('is_rental', true)->count();
+            $wonCount = $wonSalesCount + $wonRentalCount;
             $openCount = $quoteYearScope($quoteScope(Quote::query()))->whereNotIn('status', ['approved', 'rejected', 'expired'])->count();
             $lostCount = $quoteYearScope($quoteScope(Quote::query()))->whereIn('status', ['rejected', 'expired'])->count();
 
@@ -143,11 +152,11 @@ class DashboardController extends Controller
 
             // Ranking de vendedores: closed amount attributed to whoever actually sent/closed each
             // quote, using the same "only collected cuotas count" rule as the rest of the dashboard.
-            $sellerRanking = $quoteYearScope($quoteScope(Quote::query()))
+            $sellerRanking = $quoteOrRentalYearScope($quoteScope(Quote::query()))
                 ->where('status', 'approved')
                 ->whereNotNull('sent_by_user_id')
                 ->with('sentBy')
-                ->withSum(['installments as paid_installments_amount' => fn ($query) => $query->whereNotNull('paid_at')], 'amount')
+                ->withSum(['installments as paid_installments_amount' => $paidInYear], 'amount')
                 ->get(['id', 'sent_by_user_id', 'amount', 'is_rental', 'rental_installments'])
                 ->groupBy('sent_by_user_id')
                 ->map(fn ($rows) => [
@@ -213,11 +222,11 @@ class DashboardController extends Controller
             // installment, so a rental's still-unpaid future cuotas don't offer years nothing has
             // actually happened in yet.
             $availableYears = $quoteScope(Quote::query())->get(['sent_at', 'created_at'])
+                ->toBase()
                 ->map(fn ($quote) => ($quote->sent_at ?? $quote->created_at)->year)
                 ->merge($rentalRows->pluck('due_date')->map(fn ($date) => $date->year))
                 ->merge($contactScope(Contact::query())->pluck('created_at')->map(fn ($date) => $date->year))
                 ->push($currentYear)
-                ->filter(fn ($year) => $year <= $currentYear)
                 ->push($selectedYear)
                 ->unique()
                 ->sortDesc()
@@ -270,9 +279,9 @@ class DashboardController extends Controller
                 'wonSalesCount' => $wonSalesCount,
                 'wonRentalCount' => $wonRentalCount,
                 'lostQuoteCount' => $lostCount,
-                'closeRate' => $sentCount > 0 ? round(($wonCount / $sentCount) * 100, 1) : 0,
-                'quotesByStatus' => $quoteYearScope($quoteScope(Quote::query()))
-                    ->withSum(['installments as paid_installments_amount' => fn ($query) => $query->whereNotNull('paid_at')], 'amount')
+                'closeRate' => $sentCount > 0 ? round(($wonFromSentCount / $sentCount) * 100, 1) : 0,
+                'quotesByStatus' => $quoteOrRentalYearScope($quoteScope(Quote::query()))
+                    ->withSum(['installments as paid_installments_amount' => $paidInYear], 'amount')
                     ->get(['id', 'status', 'amount', 'is_rental', 'rental_installments'])
                     ->groupBy('status')
                     ->map(fn ($rows, $status) => (object) [
@@ -328,8 +337,7 @@ class DashboardController extends Controller
                     ->when(! auth()->user()?->isAdmin(), fn ($query) => $query->where('contacts.user_id', auth()->id()))
                     ->where('quotes.status', 'approved')
                     ->where('quotes.is_rental', true)
-                    ->where(fn ($query) => $query->whereYear('quotes.sent_at', $selectedYear)
-                        ->orWhere(fn ($fallback) => $fallback->whereNull('quotes.sent_at')->whereYear('quotes.created_at', $selectedYear)))
+                    ->whereIn('quotes.id', $quoteOrRentalYearScope(Quote::query())->select('quotes.id'))
                     ->orderBy('products.name')
                     ->get()
                     ->groupBy('name')
