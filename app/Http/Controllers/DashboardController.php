@@ -125,14 +125,17 @@ class DashboardController extends Controller
             });
 
             // "Rentas activas" is an actionable to-do (advance the next cuota) for contracts that
-            // are running right now, not a historical report - so, like pending tasks, it only
-            // makes sense while looking at the current year.
-            $activeRentals = $isCurrentYear
+            // are running right now, not a historical report - so it's hidden for past years. A
+            // future year shows the contracts that have cuotas due in it.
+            $showActiveRentals = $selectedYear >= $currentYear;
+            $activeRentals = $showActiveRentals
                 ? $quoteScope(Quote::with(['contact', 'installments']))
                     ->where('is_rental', true)
                     ->where('status', 'approved')
                     ->get()
-                    ->filter(fn ($quote) => $quote->installments->isNotEmpty())
+                    ->filter(fn ($quote) => $isCurrentYear
+                        ? $quote->installments->isNotEmpty()
+                        : $quote->installments->contains(fn ($installment) => $installment->due_date?->year === $selectedYear))
                     ->map(function ($quote) {
                         $next = $quote->installments->firstWhere('paid_at', null);
                         $daysUntilDue = $next?->due_date
@@ -351,7 +354,11 @@ class DashboardController extends Controller
                     ->sortByDesc(fn ($group) => $group['rentals']->count())
                     ->take(8)
                     ->values(),
-                'activeRentals' => $activeRentals->sortBy(fn ($row) => $row['next'] ? $row['days_until_due'] : PHP_INT_MAX)->take(8)->values(),
+                // Every rental with a pending cuota is listed; completed ones only fill up to 8 rows.
+                'activeRentals' => $activeRentals->sortBy(fn ($row) => $row['next'] ? $row['days_until_due'] : PHP_INT_MAX)
+                    ->take(max(8, $activeRentals->whereNotNull('next')->count()))
+                    ->values(),
+                'showActiveRentals' => $showActiveRentals,
                 'overdueInstallmentsCount' => $overdueInstallmentsCount,
                 'quotesTrend' => $quotesTrend,
                 'rentalIncomeTrend' => $rentalIncomeTrend,

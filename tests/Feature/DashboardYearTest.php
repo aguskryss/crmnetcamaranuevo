@@ -81,4 +81,48 @@ class DashboardYearTest extends TestCase
             ->assertOk()
             ->assertViewHas('wonRentalCount', 0);
     }
+
+    public function test_rentals_with_cuotas_next_year_can_be_advanced_and_listed(): void
+    {
+        $this->travelTo('2026-12-31 12:00:00');
+
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $contact = Contact::create(['category' => 'cliente_final', 'name' => 'Ana', 'email' => 'ana@cliente.com']);
+        $rental = fn (string $title, int $count, string $status = 'approved') => tap(Quote::create([
+            'contact_id' => $contact->id,
+            'title' => $title,
+            'status' => $status,
+            'currency' => 'USD',
+            'amount' => 100,
+            'probability' => 100,
+            'is_rental' => true,
+            'rental_installments' => $count,
+            'sent_at' => '2026-12-01',
+        ]))->syncInstallments();
+
+        for ($i = 1; $i <= 10; $i++) {
+            $rental("Larga {$i}", 3);
+        }
+        $rental('Solo 2026', 1);
+        $rental('Sin aprobar', 3, 'sent');
+
+        $this->actingAs($admin);
+
+        $this->get(route('dashboard'))->assertOk()
+            ->assertViewHas('activeRentals', fn ($rows) => $rows->count() === 11);
+        $this->get(route('dashboard', ['year' => 2027]))->assertOk()
+            ->assertSee('js-advance-installment" data-url', false)
+            ->assertViewHas('activeRentals', fn ($rows) => $rows->count() === 10);
+        $this->get(route('dashboard', ['year' => 2025]))->assertOk()
+            ->assertViewHas('activeRentals', fn ($rows) => $rows->isEmpty());
+
+        $count = fn (array $filters) => $this->get(route('quotes.index', $filters))->assertOk()->viewData('quotes')->count();
+        $this->assertSame([2027, 2026], $this->get(route('quotes.index'))->viewData('availableYears')->all());
+        $this->assertSame(12, $count(['year' => 2026]));
+        $this->assertSame(10, $count(['year' => 2027]));
+        $this->assertSame(10, $count(['year' => 2027, 'month' => 2]));
+        $this->assertSame(0, $count(['year' => 2027, 'month' => 5]));
+        $this->assertSame(0, $count(['year' => 2027, 'is_rental' => 0]));
+        $this->assertSame(12, $count(['month' => 12]));
+    }
 }

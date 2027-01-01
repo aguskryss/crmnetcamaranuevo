@@ -22,18 +22,28 @@ class QuoteController extends Controller
     ];
 
     // Un presupuesto se filtra por su sent_at, salvo los que nunca se enviaron (borradores),
-    // que caen por created_at - misma convencion que el dashboard.
+    // que caen por created_at - misma convencion que el dashboard. Una renta aprobada aparece
+    // ademas en cada anio (y mes de ese anio) en el que le vence una cuota.
     private function applyPeriodFilters($query, Request $request)
     {
-        return $query
-            ->when($request->year, fn ($q, $year) => $q->where(function ($inner) use ($year) {
-                $inner->whereYear('sent_at', $year)
-                    ->orWhere(fn ($fallback) => $fallback->whereNull('sent_at')->whereYear('created_at', $year));
-            }))
-            ->when($request->month, fn ($q, $month) => $q->where(function ($inner) use ($month) {
-                $inner->whereMonth('sent_at', $month)
-                    ->orWhere(fn ($fallback) => $fallback->whereNull('sent_at')->whereMonth('created_at', $month));
-            }));
+        $year = $request->year;
+        $month = $request->month;
+
+        if (! $year && ! $month) {
+            return $query;
+        }
+
+        $inPeriod = fn ($q, string $column) => $q
+            ->when($year, fn ($inner) => $inner->whereYear($column, $year))
+            ->when($month, fn ($inner) => $inner->whereMonth($column, $month));
+
+        return $query->where(fn ($outer) => $outer
+            ->where(fn ($sent) => $inPeriod($sent, 'sent_at'))
+            ->orWhere(fn ($draft) => $inPeriod($draft->whereNull('sent_at'), 'created_at'))
+            ->when($year, fn ($q) => $q->orWhere(fn ($rental) => $rental
+                ->where('is_rental', true)
+                ->where('status', 'approved')
+                ->whereHas('installments', fn ($installment) => $inPeriod($installment, 'due_date')))));
     }
 
     public function index(Request $request)
@@ -80,11 +90,19 @@ class QuoteController extends Controller
         )->latest()->get();
 
         // Anios disponibles para el filtro: cualquier anio con un presupuesto (sent_at, o
-        // created_at para los que nunca se enviaron), visible segun el scope del usuario.
+        // created_at para los que nunca se enviaron) o con cuotas de una renta aprobada,
+        // visible segun el scope del usuario.
         $availableYears = Quote::query()
             ->when(! $request->user()?->isAdmin(), fn ($query) => $query->whereHas('contact', fn ($contact) => $contact->where('user_id', $request->user()?->id)))
-            ->get(['sent_at', 'created_at'])
-            ->map(fn ($quote) => ($quote->sent_at ?? $quote->created_at)->year)
+            ->with('installments:id,quote_id,number,due_date')
+            ->get(['id', 'status', 'is_rental', 'sent_at', 'created_at'])
+            ->toBase()
+            ->flatMap(fn ($quote) => [
+                ($quote->sent_at ?? $quote->created_at)->year,
+                ...($quote->is_rental && $quote->status === 'approved'
+                    ? $quote->installments->pluck('due_date')->filter()->map(fn ($date) => $date->year)
+                    : []),
+            ])
             ->unique()
             ->sortDesc()
             ->values();

@@ -29,7 +29,7 @@
         <div class="text-secondary small">
             Estad&iacute;sticas de <strong>{{ $selectedYear }}</strong>.
             @unless ($isCurrentYear)
-                Las secciones de actividad en vivo (tareas, rentas activas, presupuestos pendientes, clientes recientes, campa&ntilde;as) solo se muestran para el a&ntilde;o actual.
+                Las secciones de actividad en vivo (tareas, {{ $showActiveRentals ? '' : 'rentas activas, ' }}presupuestos pendientes, clientes recientes, campa&ntilde;as) solo se muestran para el a&ntilde;o actual.
             @endunless
         </div>
         <form method="GET" action="{{ route('dashboard') }}" class="d-flex align-items-center gap-2">
@@ -213,7 +213,7 @@
         </div>
     </div>
 
-    @if ($isCurrentYear)
+    @if ($showActiveRentals)
     <div class="row g-4 mt-1">
         <div class="col-12">
             <div class="card border-0 shadow-sm">
